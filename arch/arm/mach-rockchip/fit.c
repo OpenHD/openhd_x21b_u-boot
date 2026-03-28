@@ -136,21 +136,125 @@ static int fit_image_get_param(const void *fit, const char *prop_name,
 	return fdt_image_get_load(fit, prop_name, load);
 }
 
+// TBD: Commonize with spl_mtd_blk.c
+#define SLOT_STATUS_MAGIC 0x53544C54u
+struct slot_status {
+	uint8_t slot;
+	uint8_t fail_count;
+	uint8_t good;
+	uint8_t reserved;
+};
+
+struct slot_status_record {
+	uint32_t magic;
+	uint32_t seq;
+	struct slot_status status;
+	uint32_t crc32;
+};
+
+static uint32_t crc32_calc(const void *data, size_t len)
+{
+	const uint8_t *p = (const uint8_t *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+
+	while (len--) {
+		crc ^= *p++;
+		for (int i = 0; i < 8; i++)
+			crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+	}
+
+	return crc ^ 0xFFFFFFFFu;
+}
+
+static bool slot_record_valid(const struct slot_status_record *rec)
+{
+	uint32_t crc;
+
+	if (rec->magic != SLOT_STATUS_MAGIC)
+		return false;
+
+	crc = crc32_calc(rec, offsetof(struct slot_status_record, crc32));
+	return crc == rec->crc32;
+}
+
+int load_slot_status(const void *part, size_t part_size, struct slot_status *out)
+{
+	const uint8_t *p = (const uint8_t *)part;
+	const struct slot_status_record *best = NULL;
+	size_t count, i;
+
+	if (!part || !out)
+		return -1;
+
+	if (part_size < sizeof(struct slot_status_record))
+		return -1;
+
+	count = part_size / sizeof(struct slot_status_record);
+
+	for (i = 0; i < count; i++) {
+		const struct slot_status_record *rec =
+			(const struct slot_status_record *)(p + i * sizeof(*rec));
+
+		if (!slot_record_valid(rec))
+			continue;
+
+		if (!best || rec->seq > best->seq)
+			best = rec;
+	}
+
+	if (!best)
+		return -1;
+
+	*out = best->status;
+	return 0;
+}
+
+char *part_name = PART_BOOT_A;
+
 static void *fit_get_blob(struct blk_desc *dev_desc,
 			  disk_partition_t *out_part,
 			  bool verify)
 {
 	__maybe_unused int conf_noffset;
 	disk_partition_t part;
-	char *part_name = PART_BOOT;
-	void *fit, *fdt;
+	void *fit, *fdt = NULL;
 	int blk_num;
+	int ret;
+	struct slot_status best_slot;
 
 #ifndef CONFIG_ANDROID_AB
 	if (rockchip_get_boot_mode() == BOOT_MODE_RECOVERY)
 		part_name = PART_RECOVERY;
 #endif
 
+	uint8_t slot_info_part[128 *1024];
+	ret = part_get_info_by_name(dev_desc, "slotconfig", &part);
+	if(ret<=0) {
+		printf("part_get_info_by_name failed: %d\n", ret);
+		goto handle_part;
+	}
+
+	ret = blk_dread(dev_desc, part.start, (128 *1024)/dev_desc->blksz, (void*)&slot_info_part);
+	if(ret != (128 *1024)/dev_desc->blksz) {
+		printf("disk_blk_read failed: %d\n", ret);
+		goto handle_part;
+	}
+
+	ret = load_slot_status((void*)&slot_info_part, sizeof(slot_info_part), &best_slot);
+	if(ret) {
+		printf("load_slot_status failed: %d\n", ret);
+		goto handle_part;
+	}
+
+	if(best_slot.slot == 'b') {
+		env_update("bootargs", "root=/dev/mtdblock8");
+		part_name = PART_BOOT_B;
+	} else {
+		env_update("bootargs", "root=/dev/mtdblock7");
+		part_name = PART_BOOT_A;
+	}
+handle_part:
+	FIT_I("Going to load boot from: %s\n", part_name);
 	if (part_get_info_by_name(dev_desc, part_name, &part) < 0) {
 		FIT_I("No %s partition\n", part_name);
 		return NULL;
@@ -210,7 +314,8 @@ static void *fit_get_blob(struct blk_desc *dev_desc,
 	return fit;
 
 fail:
-	free(fdt);
+	if(fdt)
+		free(fdt);
 	return NULL;
 }
 

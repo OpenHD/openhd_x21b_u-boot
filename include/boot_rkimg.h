@@ -51,11 +51,15 @@ struct rockchip_image {
 #define BCB_MESSAGE_BLK_OFFSET		(16 * 1024 >> 9)
 
 #define PART_UBOOT			"uboot"
+#define PART_UBOOT_A		"uboot_a"
+#define PART_UBOOT_B		"uboot_b"
 #define PART_TRUST			"trust"
 #define PART_MISC			"misc"
 #define PART_RESOURCE			"resource"
 #define PART_KERNEL			"kernel"
 #define PART_BOOT			"boot"
+#define PART_BOOT_A			"boot_a"
+#define PART_BOOT_B			"boot_b"
 #define PART_VENDOR_BOOT		"vendor_boot"
 #define PART_RECOVERY			"recovery"
 #define PART_DTBO			"dtbo"

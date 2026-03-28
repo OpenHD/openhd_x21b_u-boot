@@ -1453,6 +1453,14 @@ static void bootargs_add_dtb_dtbo(void *fdt, bool verbose)
 #endif
 	}
 }
+extern char *part_name;
+void bootargs_add_rootf_slot(void) {
+	if(strcmp(part_name, PART_BOOT_B) == 0) {
+		env_update("bootargs", "root=/dev/mtdblock8");
+	} else {
+		env_update("bootargs", "root=/dev/mtdblock7");
+	}
+}
 
 char *board_fdt_chosen_bootargs(void *fdt)
 {
@@ -1468,7 +1476,7 @@ char *board_fdt_chosen_bootargs(void *fdt)
 	bootargs_add_partition(verbose);
 	bootargs_add_fwver(verbose);
 	bootargs_add_android(verbose);
-
+	bootargs_add_rootf_slot();
 	/*
 	 * Initrd fixup: remove unused "initrd=0x...,0x...",
 	 * this for compatible with legacy parameter.txt

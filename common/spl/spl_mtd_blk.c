@@ -100,12 +100,144 @@ int spl_mtd_load_rkfw(struct spl_image_info *spl_image, struct blk_desc *desc)
 }
 #endif
 
+#define SLOT_STATUS_MAGIC 0x53544C54u
+struct slot_status {
+	uint8_t slot;
+	uint8_t fail_count;
+	uint8_t good;
+	uint8_t reserved;
+};
+
+struct slot_status_record {
+	uint32_t magic;
+	uint32_t seq;
+	struct slot_status status;
+	uint32_t crc32;
+};
+
+static uint32_t crc32_calc(const void *data, size_t len)
+{
+	const uint8_t *p = (const uint8_t *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+
+	while (len--) {
+		crc ^= *p++;
+		for (int i = 0; i < 8; i++)
+			crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+	}
+
+	return crc ^ 0xFFFFFFFFu;
+}
+
+static bool slot_record_valid(const struct slot_status_record *rec)
+{
+	uint32_t crc;
+
+	if (rec->magic != SLOT_STATUS_MAGIC)
+		return false;
+
+	crc = crc32_calc(rec, offsetof(struct slot_status_record, crc32));
+	return crc == rec->crc32;
+}
+
+static bool slot_record_empty(const struct slot_status_record *rec)
+{
+	const uint8_t *p = (const uint8_t *)rec;
+
+	for (size_t i = 0; i < sizeof(*rec); i++) {
+		if (p[i] != 0xFF)
+			return false;
+	}
+	return true;
+}
+
+int append_slot_status(void *part, size_t part_size, const struct slot_status *status)
+{
+	uint8_t *p = (uint8_t *)part;
+	size_t count, i;
+	size_t empty_idx = (size_t)-1;
+	uint32_t max_seq = 0;
+	bool have_valid = false;
+	struct slot_status_record rec;
+
+	if (!part || !status)
+		return -1;
+
+	if (part_size < sizeof(struct slot_status_record))
+		return -1;
+
+	count = part_size / sizeof(struct slot_status_record);
+
+	for (i = 0; i < count; i++) {
+		struct slot_status_record *cur =
+			(struct slot_status_record *)(p + i * sizeof(*cur));
+
+		if (slot_record_valid(cur)) {
+			if (!have_valid || cur->seq > max_seq) {
+				max_seq = cur->seq;
+				have_valid = true;
+			}
+		} else if (empty_idx == (size_t)-1 && slot_record_empty(cur)) {
+			empty_idx = i;
+		}
+	}
+
+	if (empty_idx == (size_t)-1)
+		return -1; /* no space left */
+
+	rec.magic = SLOT_STATUS_MAGIC;
+	rec.seq = have_valid ? (max_seq + 1) : 0;
+	rec.status = *status;
+	rec.crc32 = crc32_calc(&rec, offsetof(struct slot_status_record, crc32));
+
+	memcpy(p + empty_idx * sizeof(rec), &rec, sizeof(rec));
+	return 0;
+}
+
+int load_slot_status(const void *part, size_t part_size, struct slot_status *out)
+{
+	const uint8_t *p = (const uint8_t *)part;
+	const struct slot_status_record *best = NULL;
+	size_t count, i;
+
+	if (!part || !out)
+		return -1;
+
+	if (part_size < sizeof(struct slot_status_record))
+		return -1;
+
+	count = part_size / sizeof(struct slot_status_record);
+
+	for (i = 0; i < count; i++) {
+		const struct slot_status_record *rec =
+			(const struct slot_status_record *)(p + i * sizeof(*rec));
+
+		if (!slot_record_valid(rec))
+			continue;
+
+		if (!best || rec->seq > best->seq)
+			best = rec;
+	}
+
+	if (!best)
+		return -1;
+
+	*out = best->status;
+	return 0;
+}
+
+// Only highr to lower (on bit level!!!!!!) transitions are allowed to preserve nand life
+#define SLOT_UNKNOWN 0xFF
+#define SLOT_OK 0xFE
+#define SLOT_BAD 0xFC
+
 int spl_mtd_load_image(struct spl_image_info *spl_image,
 		       struct spl_boot_device *bootdev)
 {
 	struct image_header *header;
 	struct blk_desc *desc;
 	int ret = -1;
+	struct slot_status best_slot;
 	lbaint_t image_sector = CONFIG_MTD_BLK_U_BOOT_OFFS;
 
 	desc = find_mtd_device(spl_mtd_get_device_index(bootdev->boot_device));
@@ -113,10 +245,49 @@ int spl_mtd_load_image(struct spl_image_info *spl_image,
 		return -ENODEV;
 
 #ifdef CONFIG_SPL_LIBDISK_SUPPORT
+	printf("spl_mtd_load_image hiii2\n");
 	disk_partition_t info;
-
 	mtd_blk_map_partitions(desc);
-	ret = part_get_info_by_name(desc, PART_UBOOT, &info);
+
+	char *uboot_part = PART_UBOOT;
+	uint8_t slot_info_part[128 *1024];
+	ret = part_get_info_by_name(desc, "slotconfig", &info);
+	if(ret<=0) {
+		printf("part_get_info_by_name failed: %d\n", ret);
+		goto handle_part;
+	}
+
+	ret = blk_dread(desc, info.start, (128 *1024)/desc->blksz, (void*)&slot_info_part);
+	if(ret != (128 *1024)/desc->blksz) {
+		printf("disk_blk_read failed: %d\n", ret);
+		goto handle_part;
+	}
+
+	ret = load_slot_status((void*)&slot_info_part, sizeof(slot_info_part), &best_slot);
+	if(ret) {
+		printf("load_slot_status failed: %d\n", ret);
+		uboot_part = PART_UBOOT_A;
+		// Create new entry
+		best_slot.slot = 'a';
+		best_slot.fail_count = 0xFF;
+		best_slot.good = SLOT_UNKNOWN;
+		best_slot.reserved = 0xFF;
+		append_slot_status((void*)&slot_info_part, sizeof(slot_info_part), &best_slot);
+		ret = blk_dwrite(desc, info.start, (128 *1024)/desc->blksz, (void*)&slot_info_part);
+		if(ret != (128 *1024)/desc->blksz) {
+			printf("blk_dwrite failed: %d that is really strange\n", ret);
+		}
+		goto handle_part;
+	}
+
+	if(best_slot.slot == 'b') {
+		uboot_part = PART_UBOOT_B;
+	} else {
+		uboot_part = PART_UBOOT_A;
+	}
+handle_part:
+	printf("Going to load boot from: %s\n", uboot_part);
+	ret = part_get_info_by_name(desc, uboot_part, &info);
 	if (ret > 0)
 		image_sector = info.start;
 
