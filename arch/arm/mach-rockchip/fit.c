@@ -138,17 +138,16 @@ static int fit_image_get_param(const void *fit, const char *prop_name,
 
 // TBD: Commonize with spl_mtd_blk.c
 #define SLOT_STATUS_MAGIC 0x53544C54u
-struct slot_status {
-	uint8_t slot;
-	uint8_t fail_count;
-	uint8_t good;
-	uint8_t reserved;
-};
+#define SLOT_UNKNOWN_STATE 0xFFu
+#define SLOT_GOOD_STATE 0xFEu
 
 struct slot_status_record {
 	uint32_t magic;
 	uint32_t seq;
-	struct slot_status status;
+	uint8_t slot;
+	uint8_t fail_count;
+	uint8_t good;
+	uint8_t reserved;
 	uint32_t crc32;
 };
 
@@ -173,14 +172,13 @@ static bool slot_record_valid(const struct slot_status_record *rec)
 	if (rec->magic != SLOT_STATUS_MAGIC)
 		return false;
 
-	crc = crc32_calc(rec, offsetof(struct slot_status_record, crc32));
+	crc = crc32_calc(rec, offsetof(struct slot_status_record, fail_count));
 	return crc == rec->crc32;
 }
 
-int load_slot_status(const void *part, size_t part_size, struct slot_status *out)
+int load_slot_status(const void *part, size_t part_size, struct slot_status_record **out)
 {
 	const uint8_t *p = (const uint8_t *)part;
-	const struct slot_status_record *best = NULL;
 	size_t count, i;
 
 	if (!part || !out)
@@ -192,20 +190,19 @@ int load_slot_status(const void *part, size_t part_size, struct slot_status *out
 	count = part_size / sizeof(struct slot_status_record);
 
 	for (i = 0; i < count; i++) {
-		const struct slot_status_record *rec =
-			(const struct slot_status_record *)(p + i * sizeof(*rec));
+		struct slot_status_record *rec =
+			(struct slot_status_record *)(p + i * sizeof(*rec));
 
 		if (!slot_record_valid(rec))
 			continue;
 
-		if (!best || rec->seq > best->seq)
-			best = rec;
+		if (!*out || rec->seq > (*out)->seq)
+			*out = rec;
 	}
 
-	if (!best)
+	if (!*out)
 		return -1;
 
-	*out = best->status;
 	return 0;
 }
 
@@ -220,7 +217,7 @@ static void *fit_get_blob(struct blk_desc *dev_desc,
 	void *fit, *fdt = NULL;
 	int blk_num;
 	int ret;
-	struct slot_status best_slot;
+	struct slot_status_record *best_slot = NULL;
 
 #ifndef CONFIG_ANDROID_AB
 	if (rockchip_get_boot_mode() == BOOT_MODE_RECOVERY)
@@ -246,7 +243,7 @@ static void *fit_get_blob(struct blk_desc *dev_desc,
 		goto handle_part;
 	}
 
-	if(best_slot.slot == 'b') {
+	if(best_slot->slot == 'b') {
 		env_update("bootargs", "root=/dev/mtdblock8");
 		part_name = PART_BOOT_B;
 	} else {
