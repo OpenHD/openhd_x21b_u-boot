@@ -1,0 +1,15 @@
+if TARGET_RV1126_X21B
+
+config SYS_BOARD
+	default "rv1126b_x21"
+
+config SYS_VENDOR
+	default "rockchip"
+
+config SYS_CONFIG_NAME
+	default "rv1126b_x21"
+
+config BOARD_SPECIFIC_OPTIONS # dummy
+	def_bool y
+
+endif

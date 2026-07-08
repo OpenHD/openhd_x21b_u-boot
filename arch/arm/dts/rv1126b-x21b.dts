@@ -28,3 +28,9 @@
 		};
 	};
 };
+
+&uart3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart3m2_xfer_pins>;
+	status = "okay";
+};

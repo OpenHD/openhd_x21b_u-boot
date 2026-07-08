@@ -1,5 +1,11 @@
 if ROCKCHIP_RV1126B
 
+config TARGET_RV1126_X21B
+	bool "RV1126_X21B"
+	select BOARD_LATE_INIT
+	help
+	  OpenHD X21B is a OpenHD VTX based on RV1126B.
+
 config TARGET_EVB_RV1126B
 	bool "EVB_RV1126B"
 	select BOARD_LATE_INIT
@@ -13,5 +19,6 @@ config SYS_MALLOC_F_LEN
 	default 0x400
 
 source board/rockchip/evb_rv1126b/Kconfig
+source board/rockchip/rv1126b_x21/Kconfig
 
 endif
