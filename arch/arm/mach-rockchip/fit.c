@@ -224,15 +224,15 @@ static void *fit_get_blob(struct blk_desc *dev_desc,
 		part_name = PART_RECOVERY;
 #endif
 
-	uint8_t slot_info_part[128 *1024];
+	static uint8_t slot_info_part[128 * 1024] __aligned(ARCH_DMA_MINALIGN);
 	ret = part_get_info_by_name(dev_desc, "slotconfig", &part);
 	if(ret<=0) {
 		printf("part_get_info_by_name failed: %d\n", ret);
 		goto handle_part;
 	}
 
-	ret = blk_dread(dev_desc, part.start, (128 *1024)/dev_desc->blksz, (void*)&slot_info_part);
-	if(ret != (128 *1024)/dev_desc->blksz) {
+	ret = blk_dread(dev_desc, part.start, sizeof(slot_info_part) / dev_desc->blksz, slot_info_part);
+	if(ret != sizeof(slot_info_part) / dev_desc->blksz) {
 		printf("disk_blk_read failed: %d\n", ret);
 		goto handle_part;
 	}

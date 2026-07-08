@@ -256,6 +256,8 @@ int load_slot_status(const void *part, size_t part_size, struct slot_status_reco
 	return 0;
 }
 
+#define SLOTCONFIG_SIZE (128 * 1024)
+
 // Only highr to lower (on bit level!!!!!!) transitions are allowed to preserve nand life
 #define SLOT_UNKNOWN 0xFF
 #define SLOT_OK 0xFE
@@ -279,20 +281,20 @@ int spl_mtd_load_image(struct spl_image_info *spl_image,
 	mtd_blk_map_partitions(desc);
 
 	char *uboot_part = PART_UBOOT;
-	uint8_t slot_info_part[128 *1024];
+	uint8_t *slot_info_part = malloc(SLOTCONFIG_SIZE);
 	ret = part_get_info_by_name(desc, "slotconfig", &info);
 	if(ret<=0) {
 		printf("part_get_info_by_name failed: %d\n", ret);
 		goto handle_part;
 	}
 
-	ret = blk_dread(desc, info.start, (128 *1024)/desc->blksz, (void*)&slot_info_part);
-	if(ret != (128 *1024)/desc->blksz) {
+	ret = blk_dread(desc, info.start, SLOTCONFIG_SIZE / desc->blksz, slot_info_part);
+	if(ret != SLOTCONFIG_SIZE / desc->blksz) {
 		printf("disk_blk_read failed: %d\n", ret);
 		goto handle_part;
 	}
 
-	ret = load_slot_status((void*)&slot_info_part, sizeof(slot_info_part), &best_slot);
+	ret = load_slot_status(slot_info_part, SLOTCONFIG_SIZE, &best_slot);
 	if(ret) {
 		printf("load_slot_status failed: %d\n", ret);
 		uboot_part = PART_UBOOT_A;
@@ -302,16 +304,16 @@ int spl_mtd_load_image(struct spl_image_info *spl_image,
 		new_slot.fail_count = SLOT_FAIL0;
 		new_slot.good = SLOT_UNKNOWN;
 		new_slot.reserved = 0xFF;
-		append_slot_status((void*)&slot_info_part, sizeof(slot_info_part), &new_slot);
-		ret = blk_dwrite(desc, info.start, (128 *1024)/desc->blksz, (void*)&slot_info_part);
-		if(ret != (128 *1024)/desc->blksz) {
+		append_slot_status(slot_info_part, SLOTCONFIG_SIZE, &new_slot);
+		ret = blk_dwrite(desc, info.start, SLOTCONFIG_SIZE / desc->blksz, slot_info_part);
+		if(ret !=SLOTCONFIG_SIZE/desc->blksz) {
 			printf("blk_dwrite failed: %d that is really strange\n", ret);
 		}
 		goto handle_part;
 	} else {
 		if(best_slot->good == SLOT_UNKNOWN) {
 			best_slot->fail_count = decrease_fail_count(best_slot->fail_count);
-			ret = blk_dwrite(desc, info.start, (128 *1024)/desc->blksz, (void*)&slot_info_part);
+			ret = blk_dwrite(desc, info.start, SLOTCONFIG_SIZE/desc->blksz, slot_info_part);
 		}
 	}
 
